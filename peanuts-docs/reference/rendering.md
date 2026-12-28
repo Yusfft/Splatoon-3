@@ -2674,3 +2674,12 @@ On the Retroid Pocket Flip 2, PurpleVK T30 (`git-62ac221a33`) reports a 33.11 ns
 ## Graphics HAL and Lossless Scaling frame generation
 
 Peanuts Native consolidates Vulkan backend detection, `ShadowBufferPool` non-UMA fallbacks, Rust BC1 to BC7 software texture decoding (`crates/rt-gpu-hal`), Vulkan 1.2 fallback support, and Lossless Scaling frame generation (`crates/rt-framegen`, 1x1 dummy descriptor fallback when `nullDescriptor` is absent, `lslab` memory pooling, and AFBC-friendly shader-read layouts). See [gpu-hal.md](../development/core/gpu-hal.md), [frame-generation.md](../development/core/frame-generation.md), and [conformance.md](../development/core/conformance.md).
+
+### Float textures uploaded with NaN from stale storage (Android)
+
+- **Symptom:** black blotches on glossy surfaces and the sky that grow with the mip level and follow the camera; `DM_VK_NANSCAN=1` reports NaN in the reflection pass's output while the shaders that write it are finite.
+- **Cause:** a texture whose first content is its storage takes the bytes the host's guest memory holds. On the Switch the GPU writes its render targets into that memory, here into Vulkan images, so storage a render target used before keeps older bytes. Splatoon 3's Side Order reflection cube array (128×128, 78 layers, R11G11B10F) came in with NaN texels at a few face edges. The GGX filter's draws keep the other faces through blending, NaN with them, and the mip chain spreads it.
+- **Fix:** the NaN and infinite channels of R11G11B10F, 16-bit and 32-bit float textures go in as 0 (`rt-texture` `finite`, called by `rt-vk-backend` `texture/upload` `keep_finite`): whole textures, piece by piece and through the helper threads, and the parts of one that are uploaded again. Buffer textures and those of sparse pools go in as stored. `DM_VK_UPLOAD_FINITE` is a default gate (epoch 4): a game whose `baseline` is below 4 uploads as before.
+- **Check:** `cargo test --manifest-path crates/Cargo.toml -p rt-texture --lib finite`; `cargo test --manifest-path crates/Cargo.toml -p rt-vk-backend` uploads NaN texels each way with the switch on and off.
+- **Not checked:** a device run of this version. The same fix in C on `dev` (peanuts-native#3609) set 3,541 texels to 0 at the first load, and the blotches were gone.
+- **Found on:** Splatoon 3 12.0.0 (`0100C2500FC20000`) Side Order, AYN Thor, Android 13, Turnip 26.0.3.
